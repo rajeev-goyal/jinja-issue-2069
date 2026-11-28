@@ -128,12 +128,29 @@ class Symbols:
 
         stores.difference_update(self.stores)
 
+        if branch_symbols:
+            stores_in_all = set(branch_symbols[0].stores)
+            for branch in branch_symbols[1:]:
+                stores_in_all.intersection_update(branch.stores)
+        else:
+            stores_in_all = set()
+
         for sym in branch_symbols:
             self.refs.update(sym.refs)
-            self.loads.update(sym.loads)
+            for target, load in sym.loads.items():
+                if target not in self.loads:
+                    self.loads[target] = load
+                elif (
+                    self.loads[target][0] == VAR_LOAD_UNDEFINED
+                    and load[0] != VAR_LOAD_UNDEFINED
+                ):
+                    self.loads[target] = load
             self.stores.update(sym.stores)
 
         for name in stores:
+            if name in stores_in_all:
+                continue
+
             target = self.find_ref(name)
             assert target is not None, "should not happen"
 
@@ -262,10 +279,22 @@ class FrameSymbolVisitor(NodeVisitor):
             self.symbols = original_symbols
             return rv
 
-        body_symbols = inner_visit(node.body)
-        elif_symbols = inner_visit(node.elif_)
-        else_symbols = inner_visit(node.else_ or ())
-        self.symbols.branch_update([body_symbols, elif_symbols, else_symbols])
+        branch_symbols = [inner_visit(node.body)]
+
+        for elif_ in node.elif_:
+            self.symbols = sym = original_symbols.copy()
+            self.visit(elif_.test, **kwargs)
+            for subnode in elif_.body:
+                self.visit(subnode, **kwargs)
+            self.symbols = original_symbols
+            branch_symbols.append(sym)
+
+        if node.else_:
+            branch_symbols.append(inner_visit(node.else_))
+        else:
+            branch_symbols.append(original_symbols.copy())
+
+        self.symbols.branch_update(branch_symbols)
 
     def visit_Macro(self, node: nodes.Macro, **kwargs: t.Any) -> None:
         self.symbols.store(node.name)
